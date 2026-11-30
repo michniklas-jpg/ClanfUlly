@@ -273,7 +273,7 @@ public final class ClanPlugin extends JavaPlugin implements Listener, TabExecuto
     }
 
     private String tagValue(String raw) {
-        return raw.contains("&") ? raw : raw.toUpperCase(Locale.ROOT);
+        return raw.contains("&") ? raw : "&6&l" + raw.toUpperCase(Locale.ROOT);
     }
 
     private boolean tagTaken(String tag, Clan except) {
