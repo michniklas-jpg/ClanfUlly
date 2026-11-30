@@ -1,0 +1,10 @@
+prefix: "&8[&6Clan&8] &7"
+max-members: 20
+invite-expire-seconds: 60
+home-warmup-seconds: 3
+home-cooldown-seconds: 30
+name-min: 3
+name-max: 16
+fight-minutes: 10
+fight-invite-seconds: 60
+allow-colors: true
