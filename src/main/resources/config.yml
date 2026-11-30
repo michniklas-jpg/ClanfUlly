@@ -8,3 +8,6 @@ name-max: 16
 fight-minutes: 10
 fight-invite-seconds: 60
 allow-colors: true
+fight-countdown-seconds: 10
+fight-return-seconds: 15
+fight-block-commands: true

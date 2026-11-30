@@ -31,9 +31,11 @@ import org.bukkit.event.entity.PlayerDeathEvent;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
 import org.bukkit.event.player.AsyncPlayerChatEvent;
+import org.bukkit.event.player.PlayerCommandPreprocessEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerMoveEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.event.player.PlayerRespawnEvent;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.InventoryHolder;
 import org.bukkit.inventory.ItemStack;
@@ -88,7 +90,17 @@ public final class ClanPlugin extends JavaPlugin implements Listener, TabExecuto
         long total;
         BossBar bar;
         BukkitTask task;
+        boolean arena;
+        long startAt;
+        final Map<UUID, Clan> part = new HashMap<>();
+        final Map<UUID, Location> back = new HashMap<>();
+        final Set<UUID> out = new HashSet<>();
     }
+
+    private Location arena1;
+    private Location arena2;
+    private final Map<UUID, Location> respawnBack = new HashMap<>();
+    private final Map<UUID, Location> pendingReturn = new HashMap<>();
 
     Clan clanOf(UUID u) {
         return byPlayer.get(u);
@@ -138,6 +150,8 @@ public final class ClanPlugin extends JavaPlugin implements Listener, TabExecuto
         byPlayer.clear();
         if (!dataFile.exists()) return;
         YamlConfiguration y = YamlConfiguration.loadConfiguration(dataFile);
+        arena1 = readLoc(y.getConfigurationSection("arena.1"));
+        arena2 = readLoc(y.getConfigurationSection("arena.2"));
         ConfigurationSection root = y.getConfigurationSection("clans");
         if (root == null) return;
         for (String key : root.getKeys(false)) {
@@ -180,6 +194,23 @@ public final class ClanPlugin extends JavaPlugin implements Listener, TabExecuto
         }
     }
 
+    private static void saveLoc(YamlConfiguration y, String path, Location l) {
+        if (l == null || l.getWorld() == null) return;
+        y.set(path + ".world", l.getWorld().getName());
+        y.set(path + ".x", l.getX());
+        y.set(path + ".y", l.getY());
+        y.set(path + ".z", l.getZ());
+        y.set(path + ".yaw", l.getYaw());
+        y.set(path + ".pitch", l.getPitch());
+    }
+
+    private static Location readLoc(ConfigurationSection s) {
+        if (s == null) return null;
+        World w = Bukkit.getWorld(s.getString("world", ""));
+        if (w == null) return null;
+        return new Location(w, s.getDouble("x"), s.getDouble("y"), s.getDouble("z"), (float) s.getDouble("yaw"), (float) s.getDouble("pitch"));
+    }
+
     private void save() {
         YamlConfiguration y = new YamlConfiguration();
         for (Clan c : clans.values()) {
@@ -206,6 +237,8 @@ public final class ClanPlugin extends JavaPlugin implements Listener, TabExecuto
                 y.set(p + "members." + e.getKey(), e.getValue().name());
             }
         }
+        saveLoc(y, "arena.1", arena1);
+        saveLoc(y, "arena.2", arena2);
         try {
             getDataFolder().mkdirs();
             y.save(dataFile);
@@ -361,6 +394,7 @@ public final class ClanPlugin extends JavaPlugin implements Listener, TabExecuto
         switch (sub) {
             case "menu", "gui" -> openMenu(p);
             case "fight", "war" -> fightCmd(p, rest);
+            case "arena" -> arena(p, rest);
             case "create" -> create(p, rest);
             case "disband" -> disband(p, rest);
             case "invite" -> invite(p, rest);
@@ -399,7 +433,8 @@ public final class ClanPlugin extends JavaPlugin implements Listener, TabExecuto
         s.sendMessage(color("&8&m          &r &6&lClan-Befehle &8&m          "));
         String[][] h = {
                 {"", "Men\u00fc \u00f6ffnen (auch /clan menu)"},
-                {"fight <Clan> | accept | deny | stop | status", "Clan-Kampf"},
+                {"fight <Clan> | accept | deny | stop | status | join", "Clan-Kampf in der Arena"},
+                {"arena set <1|2>", "Arena-Spawns setzen (Admin)"},
                 {"create <Name> [Tag]", "Clan gr\u00fcnden"},
                 {"disband", "Clan aufl\u00f6sen (Leader)"},
                 {"invite <Spieler>", "Spieler einladen"},
@@ -1312,6 +1347,10 @@ public final class ClanPlugin extends JavaPlugin implements Listener, TabExecuto
             fightStatus(p, c);
             return;
         }
+        if (sub.equals("join")) {
+            fightJoin(p, c);
+            return;
+        }
         if (!c.isLead(p.getUniqueId())) {
             err(p, "Nur Leader und Co-Leader d\u00fcrfen K\u00e4mpfe verwalten.");
             return;
@@ -1437,7 +1476,10 @@ public final class ClanPlugin extends JavaPlugin implements Listener, TabExecuto
         f.a = x;
         f.b = y;
         f.total = Math.max(1, getConfig().getLong("fight-minutes", 10)) * 60_000L;
-        f.end = System.currentTimeMillis() + f.total;
+        long cd = Math.max(0, getConfig().getLong("fight-countdown-seconds", 10)) * 1000L;
+        f.arena = arenaReady();
+        f.startAt = System.currentTimeMillis() + (f.arena ? cd : 0L);
+        f.end = f.startAt + f.total;
         f.bar = Bukkit.createBossBar("", BarColor.RED, BarStyle.SEGMENTED_10);
         fights.put(x.key(), f);
         fights.put(y.key(), f);
@@ -1446,6 +1488,19 @@ public final class ClanPlugin extends JavaPlugin implements Listener, TabExecuto
         Map<String, Long> m2 = challenges.get(y.key());
         if (m2 != null) m2.remove(x.key());
         updateBar(f);
+        if (f.arena) {
+            arena1.getWorld().setPVP(true);
+            arena2.getWorld().setPVP(true);
+            for (Clan c : new Clan[]{x, y}) {
+                for (UUID u : c.members.keySet()) {
+                    Player pl = Bukkit.getPlayer(u);
+                    if (pl != null) enterArena(f, pl, c);
+                }
+            }
+        } else {
+            tell(x, "&7(Keine Arena eingerichtet, der Kampf l\u00e4uft ohne Teleport.)");
+            tell(y, "&7(Keine Arena eingerichtet, der Kampf l\u00e4uft ohne Teleport.)");
+        }
         Bukkit.broadcastMessage(prefix() + color("&c\u2694 &7Kampf: &6" + x.name + " &7gegen &6" + y.name + " &7- &f"
                 + (f.total / 60000L) + " Minuten&7!"));
         for (Clan c : new Clan[]{x, y}) {
@@ -1458,7 +1513,17 @@ public final class ClanPlugin extends JavaPlugin implements Listener, TabExecuto
             }
         }
         f.task = Bukkit.getScheduler().runTaskTimer(this, () -> {
-            if (System.currentTimeMillis() >= f.end) {
+            long now = System.currentTimeMillis();
+            if (now < f.startAt) {
+                long secs = (f.startAt - now + 999L) / 1000L;
+                for (UUID u : f.part.keySet()) {
+                    Player pl = Bukkit.getPlayer(u);
+                    if (pl != null) pl.sendTitle(color("&e&l" + secs), color("&7Kampfbeginn!"), 0, 25, 0);
+                }
+                updateBar(f);
+                return;
+            }
+            if (now >= f.end) {
                 endFight(f, null, "Die Zeit ist um");
             } else {
                 updateBar(f);
@@ -1490,6 +1555,7 @@ public final class ClanPlugin extends JavaPlugin implements Listener, TabExecuto
         f.bar = null;
         fights.remove(f.a.key());
         fights.remove(f.b.key());
+        scheduleReturn(f);
         Clan winner = forcedWinner;
         if (winner == null) winner = f.sa > f.sb ? f.a : (f.sb > f.sa ? f.b : null);
         String score = "&8[&f" + f.sa + " &8: &f" + f.sb + "&8]";
@@ -1501,6 +1567,114 @@ public final class ClanPlugin extends JavaPlugin implements Listener, TabExecuto
         } else {
             Bukkit.broadcastMessage(prefix() + color("&c\u2694 &7" + reason + ". Der Kampf &6" + f.a.name + " &7gegen &6" + f.b.name
                     + " &7endet unentschieden " + score + "&7."));
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Arena
+    // ------------------------------------------------------------------
+
+    private boolean arenaReady() {
+        return arena1 != null && arena1.getWorld() != null && arena2 != null && arena2.getWorld() != null;
+    }
+
+    private Fight fightOfPlayer(UUID u) {
+        for (Fight f : fights.values()) if (f.part.containsKey(u)) return f;
+        return null;
+    }
+
+    private void enterArena(Fight f, Player p, Clan c) {
+        f.back.put(p.getUniqueId(), p.getLocation().clone());
+        f.part.put(p.getUniqueId(), c);
+        p.teleport(c == f.a ? arena1 : arena2);
+        p.setFallDistance(0f);
+        msg(p, "Du bist in der Arena! PvP ist an und du kannst den Loot besiegter Gegner einsammeln.");
+    }
+
+    private void fightJoin(Player p, Clan c) {
+        Fight f = fights.get(c.key());
+        UUID id = p.getUniqueId();
+        if (f == null) {
+            err(p, "Dein Clan k\u00e4mpft gerade nicht.");
+            return;
+        }
+        if (!f.arena) {
+            err(p, "Dieser Kampf l\u00e4uft ohne Arena.");
+            return;
+        }
+        if (f.part.containsKey(id)) {
+            err(p, "Du bist schon in der Arena.");
+            return;
+        }
+        if (f.out.contains(id)) {
+            err(p, "Du bist in diesem Kampf ausgeschieden.");
+            return;
+        }
+        enterArena(f, p, c);
+    }
+
+    /** Nach dem Kampf: Ueberlebende werden nach einer Frist zurueckgeschickt, damit sie Loot einsammeln koennen. */
+    private void scheduleReturn(Fight f) {
+        if (!f.arena || f.part.isEmpty()) return;
+        long secs = Math.max(0, getConfig().getLong("fight-return-seconds", 15));
+        final List<UUID> ids = new ArrayList<>(f.part.keySet());
+        for (UUID u : ids) {
+            Location b = f.back.get(u);
+            if (b != null) pendingReturn.put(u, b);
+            Player pl = Bukkit.getPlayer(u);
+            if (pl != null) msg(pl, "Du wirst in &e" + secs + " Sekunden &7zur\u00fcckteleportiert. Sammle jetzt den Loot ein!");
+        }
+        f.part.clear();
+        Bukkit.getScheduler().runTaskLater(this, () -> {
+            for (UUID u : ids) {
+                Location b = pendingReturn.remove(u);
+                Player pl = Bukkit.getPlayer(u);
+                if (pl != null && b != null && b.getWorld() != null) pl.teleport(b);
+            }
+        }, secs * 20L);
+    }
+
+    private void checkElimination(Fight f) {
+        if (!f.arena || !fights.containsValue(f)) return;
+        int na = 0;
+        int nb = 0;
+        for (Clan c : f.part.values()) {
+            if (c == f.a) na++;
+            else nb++;
+        }
+        if (na == 0 && nb == 0) endFight(f, null, "Alle sind ausgeschieden");
+        else if (na == 0) endFight(f, f.b, f.a.name + " ist ausgeschieden");
+        else if (nb == 0) endFight(f, f.a, f.b.name + " ist ausgeschieden");
+    }
+
+    private void arena(Player p, String[] a) {
+        if (!p.hasPermission("clan.admin")) {
+            err(p, "Daf\u00fcr fehlt dir die Berechtigung.");
+            return;
+        }
+        if (a.length < 2) {
+            msg(p, "Arena-Spawn 1: " + (arena1 == null ? "&cnicht gesetzt" : "&agesetzt")
+                    + " &8| &7Spawn 2: " + (arena2 == null ? "&cnicht gesetzt" : "&agesetzt"));
+            msg(p, "&e/clan arena set <1|2> &7und &e/clan arena tp <1|2>");
+            return;
+        }
+        int idx = a[1].equals("1") ? 1 : (a[1].equals("2") ? 2 : 0);
+        if (idx == 0) {
+            err(p, "Nutze 1 oder 2.");
+            return;
+        }
+        String sub = a[0].toLowerCase(Locale.ROOT);
+        if (sub.equals("set")) {
+            if (idx == 1) arena1 = p.getLocation().clone();
+            else arena2 = p.getLocation().clone();
+            save();
+            msg(p, "Arena-Spawn &e" + idx + " &7gesetzt.");
+        } else if (sub.equals("tp")) {
+            Location l = idx == 1 ? arena1 : arena2;
+            if (l == null) err(p, "Dieser Spawn ist nicht gesetzt.");
+            else p.teleport(l);
+        } else {
+            err(p, "/clan arena set <1|2> oder /clan arena tp <1|2>");
         }
     }
 
@@ -1569,8 +1743,60 @@ public final class ClanPlugin extends JavaPlugin implements Listener, TabExecuto
         }
     }
 
+    @EventHandler(priority = EventPriority.HIGHEST)
+    public void onFightDamage(EntityDamageByEntityEvent e) {
+        if (fights.isEmpty() || !(e.getEntity() instanceof Player victim)) return;
+        Player attacker = null;
+        if (e.getDamager() instanceof Player a) attacker = a;
+        else if (e.getDamager() instanceof Projectile pr && pr.getShooter() instanceof Player a) attacker = a;
+        if (attacker == null || attacker.equals(victim)) return;
+        Fight fa = fightOfPlayer(attacker.getUniqueId());
+        if (fa == null || fa != fightOfPlayer(victim.getUniqueId())) return;
+        if (fa.part.get(attacker.getUniqueId()) == fa.part.get(victim.getUniqueId())) return;
+        if (System.currentTimeMillis() < fa.startAt) {
+            e.setCancelled(true);
+            return;
+        }
+        e.setCancelled(false);
+    }
+
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onFightCommand(PlayerCommandPreprocessEvent e) {
+        if (fights.isEmpty() || !getConfig().getBoolean("fight-block-commands", true)) return;
+        if (fightOfPlayer(e.getPlayer().getUniqueId()) == null || e.getPlayer().hasPermission("clan.admin")) return;
+        String m = e.getMessage().toLowerCase(Locale.ROOT);
+        if (m.startsWith("/clan fight") || m.startsWith("/clans fight") || m.equals("/cc") || m.startsWith("/cc ")) return;
+        e.setCancelled(true);
+        err(e.getPlayer(), "Im Kampf sind Befehle gesperrt (au\u00dfer /clan fight und /cc).");
+    }
+
+    @EventHandler(priority = EventPriority.HIGH)
+    public void onRespawn(PlayerRespawnEvent e) {
+        Location b = respawnBack.remove(e.getPlayer().getUniqueId());
+        if (b != null && b.getWorld() != null) e.setRespawnLocation(b);
+    }
+
     @EventHandler
     public void onDeath(PlayerDeathEvent e) {
+        UUID vid = e.getEntity().getUniqueId();
+        Fight pf = fightOfPlayer(vid);
+        if (pf != null) {
+            Location b = pf.back.get(vid);
+            if (b != null) respawnBack.put(vid, b);
+            pf.part.remove(vid);
+            pf.out.add(vid);
+            if (e.getKeepInventory()) {
+                for (org.bukkit.inventory.ItemStack it : e.getEntity().getInventory().getContents()) {
+                    if (it != null && it.getType() != Material.AIR) e.getEntity().getWorld().dropItemNaturally(e.getEntity().getLocation(), it);
+                }
+                e.getEntity().getInventory().clear();
+            }
+            e.setKeepInventory(false);
+            final Fight ff = pf;
+            Bukkit.getScheduler().runTask(this, () -> checkElimination(ff));
+        } else if (pendingReturn.containsKey(vid)) {
+            respawnBack.put(vid, pendingReturn.remove(vid));
+        }
         Player killer = e.getEntity().getKiller();
         if (killer == null) return;
         Clan ck = byPlayer.get(killer.getUniqueId());
@@ -1635,6 +1861,16 @@ public final class ClanPlugin extends JavaPlugin implements Listener, TabExecuto
         UUID id = e.getPlayer().getUniqueId();
         BukkitTask t = warmups.remove(id);
         if (t != null) t.cancel();
+        Fight qf = fightOfPlayer(id);
+        if (qf != null) {
+            qf.part.remove(id);
+            qf.out.add(id);
+            Location qb = qf.back.get(id);
+            if (qb != null && qb.getWorld() != null) e.getPlayer().teleport(qb);
+            checkElimination(qf);
+        }
+        Location pr = pendingReturn.remove(id);
+        if (pr != null && pr.getWorld() != null) e.getPlayer().teleport(pr);
         Clan c = byPlayer.get(id);
         if (c == null) return;
         hideBar(c, e.getPlayer());
@@ -1653,7 +1889,10 @@ public final class ClanPlugin extends JavaPlugin implements Listener, TabExecuto
         if (cmd.getName().equalsIgnoreCase("cc")) return Collections.emptyList();
         if (args.length == 1) {
             List<String> subs = new ArrayList<>(SUBS);
-            if (sender.hasPermission("clan.admin")) subs.add("forcedisband");
+            if (sender.hasPermission("clan.admin")) {
+                subs.add("forcedisband");
+                subs.add("arena");
+            }
             return filter(subs, args[0]);
         }
         if (args.length == 2) {
@@ -1683,11 +1922,20 @@ public final class ClanPlugin extends JavaPlugin implements Listener, TabExecuto
                 case "disband" -> {
                     return filter(Collections.singletonList("confirm"), args[1]);
                 }
+                case "arena" -> {
+                    return filter(Arrays.asList("set", "tp"), args[1]);
+                }
+                case "fight", "war" -> {
+                    List<String> opts = new ArrayList<>(Arrays.asList("accept", "deny", "stop", "status", "join"));
+                    opts.addAll(clanNames());
+                    return filter(opts, args[1]);
+                }
                 default -> {
                     return Collections.emptyList();
                 }
             }
         }
+        if (args.length == 3 && args[0].equalsIgnoreCase("arena")) return filter(Arrays.asList("1", "2"), args[2]);
         if (args.length == 3 && args[0].equalsIgnoreCase("transfer")) return filter(Collections.singletonList("confirm"), args[2]);
         return Collections.emptyList();
     }

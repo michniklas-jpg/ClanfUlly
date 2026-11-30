@@ -16,3 +16,6 @@ Mit PlaceholderAPI gibt es `%clan_name% %clan_tag% %clan_prefix% %clan_suffix% %
 
 ## Farbcodes
 `&a`, `&l` usw. und Hex `&#RRGGBB` funktionieren im Kuerzel (`/clan tag &6ABC`), in Beschreibung, MOTD und im Clan-Chat. Der Clan-Name bleibt ohne Farben.
+
+## Arena
+Admin: `/clan arena set 1` und `/clan arena set 2` (Spawns der beiden Clans). Bei `/clan fight` werden alle Online-Mitglieder in die Arena teleportiert, PvP ist an, Loot bleibt am Boden und kann geklaut werden. Wer stirbt, scheidet aus; wenn ein Clan komplett ausgeschieden ist, endet der Kampf. Spaetere Mitglieder: `/clan fight join`.
